@@ -83,8 +83,9 @@ class NodeWorker
             $seen = [];
 
             foreach (NodeRegistry::getConnectedNodeIds() as $nodeId) {
-                $conn = NodeRegistry::get($nodeId);
-                if ($conn) {
+                // A node_id may be served by several servers (e.g. node 150 on
+                // 4 machines); ping every connection so none gets dropped.
+                foreach (NodeRegistry::getAll($nodeId) as $conn) {
                     $oid = spl_object_id($conn);
                     if (!isset($seen[$oid])) {
                         $seen[$oid] = true;

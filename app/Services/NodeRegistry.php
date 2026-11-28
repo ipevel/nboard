@@ -10,7 +10,14 @@ use Workerman\Connection\TcpConnection;
  */
 class NodeRegistry
 {
-    /** @var array<int, TcpConnection> nodeId → connection */
+    /**
+     * @var array<int, array<int, TcpConnection>> nodeId → [connId => connection]
+     *
+     * A single node_id can legitimately be served by several physical servers
+     * (e.g. node 150 runs on 4 machines for in-China multi-line coverage).
+     * Keep every connection and broadcast events to all of them instead of
+     * closing the older one — closing caused endless ws reconnect ping-pong.
+     */
     private static array $connections = [];
 
     /** @var array<int, TcpConnection> machineId → connection */
@@ -18,10 +25,7 @@ class NodeRegistry
 
     public static function add(int $nodeId, TcpConnection $conn): void
     {
-        if (isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
-            self::$connections[$nodeId]->close();
-        }
-        self::$connections[$nodeId] = $conn;
+        self::$connections[$nodeId][$conn->id] = $conn;
     }
 
     public static function addMachine(int $machineId, TcpConnection $conn): void
@@ -33,13 +37,18 @@ class NodeRegistry
     }
 
     /**
-     * Remove a node mapping only if it still points to the given connection.
-     * Passing null removes unconditionally (backward compat for single-node mode).
+     * Remove one node connection. With a specific connection only that entry is
+     * dropped (other servers serving the same node keep working); null removes
+     * the whole node mapping.
      */
     public static function remove(int $nodeId, ?TcpConnection $conn = null): void
     {
-        if ($conn !== null && isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
-            return; // already replaced by a newer connection
+        if ($conn !== null) {
+            unset(self::$connections[$nodeId][$conn->id]);
+            if (empty(self::$connections[$nodeId])) {
+                unset(self::$connections[$nodeId]);
+            }
+            return;
         }
         unset(self::$connections[$nodeId]);
     }
@@ -54,7 +63,20 @@ class NodeRegistry
 
     public static function get(int $nodeId): ?TcpConnection
     {
-        return self::$connections[$nodeId] ?? null;
+        if (empty(self::$connections[$nodeId])) {
+            return null;
+        }
+        return reset(self::$connections[$nodeId]);
+    }
+
+    /**
+     * Every live connection serving a node_id (several servers can share one).
+     *
+     * @return array<int, TcpConnection>
+     */
+    public static function getAll(int $nodeId): array
+    {
+        return self::$connections[$nodeId] ?? [];
     }
 
     public static function getMachine(int $machineId): ?TcpConnection
@@ -63,32 +85,41 @@ class NodeRegistry
     }
 
     /**
-     * Send a JSON message to a specific node.
+     * Send a JSON message to a specific node, fanning out to every server that
+     * registered the same node_id.
      */
     public static function send(int $nodeId, string $event, array $data): bool
     {
-        $conn = self::get($nodeId);
-        if (!$conn) {
+        $conns = self::$connections[$nodeId] ?? [];
+        if (empty($conns)) {
             return false;
         }
 
-        // Machine-mode connections multiplex multiple node IDs through the same
-        // socket, so node-scoped events must carry node_id for the client mux.
-        // Use machineId (set at auth, stable) rather than machineNodeIds: the
-        // latter can be empty/stale right after a reconnect, which silently
-        // dropped the node_id and made the client discard the event.
-        if (!empty($conn->machineId) && $event !== 'sync.nodes' && !array_key_exists('node_id', $data)) {
-            $data['node_id'] = $nodeId;
+        $sent = false;
+        foreach ($conns as $conn) {
+            if ($conn->getStatus() !== TcpConnection::STATUS_ESTABLISHED) {
+                continue;
+            }
+
+            // Machine-mode connections multiplex multiple node IDs through the same
+            // socket, so node-scoped events must carry node_id for the client mux.
+            // Use machineId (set at auth, stable) rather than machineNodeIds: the
+            // latter can be empty/stale right after a reconnect, which silently
+            // dropped the node_id and made the client discard the event.
+            $payloadData = $data;
+            if (!empty($conn->machineId) && $event !== 'sync.nodes' && !array_key_exists('node_id', $payloadData)) {
+                $payloadData['node_id'] = $nodeId;
+            }
+
+            $conn->send(json_encode([
+                'event' => $event,
+                'data' => $payloadData,
+                'timestamp' => time(),
+            ]));
+            $sent = true;
         }
 
-        $payload = json_encode([
-            'event' => $event,
-            'data' => $data,
-            'timestamp' => time(),
-        ]);
-
-        $conn->send($payload);
-        return true;
+        return $sent;
     }
 
     /**
@@ -135,12 +166,16 @@ class NodeRegistry
     }
 
     /**
-     * Get the connection for a node by ID, checking if it's still alive.
+     * A node is online if at least one server serving that node_id is connected.
      */
     public static function isOnline(int $nodeId): bool
     {
-        $conn = self::get($nodeId);
-        return $conn !== null && $conn->getStatus() === TcpConnection::STATUS_ESTABLISHED;
+        foreach (self::$connections[$nodeId] ?? [] as $conn) {
+            if ($conn->getStatus() === TcpConnection::STATUS_ESTABLISHED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
