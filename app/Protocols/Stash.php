@@ -316,6 +316,9 @@ class Stash extends AbstractProtocol
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $array['servername'] = $serverName;
                 }
+                if ($alpn = (data_get($protocol_settings, 'network_settings.alpn') ?: data_get($protocol_settings, 'tls_settings.alpn'))) {
+                    $array['alpn'] = is_array($alpn) ? array_values($alpn) : [$alpn];
+                }
                 break;
             case 2:
                 $array['tls'] = true;

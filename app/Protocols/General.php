@@ -179,6 +179,9 @@ class General extends AbstractProtocol
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $config['sni'] = $serverName;
                 }
+                if ($alpn = (data_get($protocol_settings, 'network_settings.alpn') ?: data_get($protocol_settings, 'tls_settings.alpn'))) {
+                    $config['alpn'] = is_array($alpn) ? implode(',', $alpn) : $alpn;
+                }
                 if (data_get($protocol_settings, 'tls_settings.allow_insecure')) {
                     $config['allowInsecure'] = '1';
                 }

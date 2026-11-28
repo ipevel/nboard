@@ -428,6 +428,9 @@ class ClashMeta extends AbstractProtocol
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $array['servername'] = $serverName;
                 }
+                if ($alpn = (data_get($protocol_settings, 'network_settings.alpn') ?: data_get($protocol_settings, 'tls_settings.alpn'))) {
+                    $array['alpn'] = is_array($alpn) ? array_values($alpn) : [$alpn];
+                }
                 self::appendEch($array, data_get($protocol_settings, 'tls_settings.ech'));
                 self::appendUtls($array, $protocol_settings);
                 break;

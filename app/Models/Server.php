@@ -200,6 +200,7 @@ class Server extends Model
         'fields' => [
             'server_name' => ['type' => 'string', 'default' => null],
             'allow_insecure' => ['type' => 'boolean', 'default' => false],
+            'alpn' => ['type' => 'array', 'default' => null],
             ...self::ECH_CONFIGURATION,
         ]
     ];

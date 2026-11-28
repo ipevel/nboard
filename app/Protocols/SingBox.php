@@ -611,6 +611,9 @@ class SingBox extends AbstractProtocol
                     if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                         $tlsConfig['server_name'] = $serverName;
                     }
+                    if ($alpn = (data_get($protocol_settings, 'network_settings.alpn') ?: data_get($protocol_settings, 'tls_settings.alpn'))) {
+                        $tlsConfig['alpn'] = is_array($alpn) ? array_values($alpn) : [$alpn];
+                    }
                     break;
                 case 2:
                     $tlsConfig['server_name'] = data_get($protocol_settings, 'reality_settings.server_name');
