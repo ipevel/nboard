@@ -74,7 +74,10 @@ class NodeRegistry
 
         // Machine-mode connections multiplex multiple node IDs through the same
         // socket, so node-scoped events must carry node_id for the client mux.
-        if (!empty($conn->machineNodeIds) && $event !== 'sync.nodes' && !array_key_exists('node_id', $data)) {
+        // Use machineId (set at auth, stable) rather than machineNodeIds: the
+        // latter can be empty/stale right after a reconnect, which silently
+        // dropped the node_id and made the client discard the event.
+        if (!empty($conn->machineId) && $event !== 'sync.nodes' && !array_key_exists('node_id', $data)) {
             $data['node_id'] = $nodeId;
         }
 
