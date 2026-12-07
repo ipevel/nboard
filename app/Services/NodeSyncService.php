@@ -64,7 +64,7 @@ class NodeSyncService
             if (!self::isNodeOnline($server->id))
                 continue;
 
-            if ($user->isAvailable()) {
+            if (self::isUserAvailableForNode($user)) {
                 self::push($server->id, 'sync.user.delta', [
                     'action' => 'add',
                     'users' => [
@@ -83,6 +83,26 @@ class NodeSyncService
                 ]);
             }
         }
+    }
+
+    /**
+     * 判断用户是否应下发给节点
+     * 与 ServerService::getAvailableUsers() 的 SQL 条件保持一致：
+     * 流量未用尽、未过期、未被封禁（分组匹配由调用方按节点 group_ids 完成）。
+     * 不要求 plan_id，避免与全量名单判定不一致。
+     */
+    private static function isUserAvailableForNode(User $user): bool
+    {
+        if ($user->banned) {
+            return false;
+        }
+        if ($user->expired_at !== null && $user->expired_at < time()) {
+            return false;
+        }
+        if (($user->u + $user->d) >= $user->transfer_enable) {
+            return false;
+        }
+        return true;
     }
 
     /**
