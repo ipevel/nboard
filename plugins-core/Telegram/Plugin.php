@@ -201,6 +201,7 @@ class Plugin extends AbstractPlugin
       return match ($msg->message_type) {
         'message' => $this->handleCommandMessage($msg),
         'reply_message' => $this->handleReplyMessage($msg),
+        'callback_query' => $this->handleCallbackQuery($msg),
         default => false
       };
     } catch (\Exception $e) {
@@ -372,26 +373,17 @@ class Plugin extends AbstractPlugin
     $this->sendMessage($msg, $text);
   }
 
-  public function handleSwitchPlanCommand(object $msg): void
+  /**
+   * 获取同价可切换套餐
+   */
+  protected function getSwitchCandidates(User $user): array
   {
-    if (!$this->checkPrivateChat($msg)) {
-      return;
-    }
-
-    $user = $this->getBoundUser($msg);
-    if (!$user) {
-      return;
-    }
-
     if (!$user->plan_id) {
-      $this->sendMessage($msg, '您当前没有套餐，无法切换');
-      return;
+      return [null, collect()];
     }
-
     $currentPlan = Plan::find($user->plan_id);
     if (!$currentPlan) {
-      $this->sendMessage($msg, '当前套餐不存在，请联系管理员');
-      return;
+      return [null, collect()];
     }
 
     $candidates = Plan::query()
@@ -404,45 +396,25 @@ class Plugin extends AbstractPlugin
       ->filter(fn($plan) => $this->priceSignature($plan) === $this->priceSignature($currentPlan))
       ->values();
 
-    if ($candidates->isEmpty()) {
-      $this->sendMessage($msg, '当前没有可切换的同价套餐');
-      return;
-    }
+    return [$currentPlan, $candidates];
+  }
 
-    $args = $msg->args ?? [];
-    if (count($args) === 0) {
-      $lines = ["📦 当前套餐：{$currentPlan->name}", '', '可切换的同价套餐：'];
-      foreach ($candidates as $index => $plan) {
-        $lines[] = ($index + 1) . '. ' . $plan->name;
-      }
-      $lines[] = '';
-      $lines[] = '发送 /switch 编号 进行切换（每 7 天限 1 次）';
-      $this->sendMessage($msg, implode("\n", $lines));
-      return;
-    }
-
-    $index = (int) $args[0];
-    if ($index < 1 || $index > $candidates->count()) {
-      $this->sendMessage($msg, '无效的编号，请发送 /switch 查看可切换套餐');
-      return;
-    }
-
-    $targetPlan = $candidates[$index - 1];
-
+  /**
+   * 执行套餐切换（含冷却校验与审计），返回 [是否成功, 提示文案]
+   */
+  protected function performPlanSwitch(User $user, Plan $currentPlan, Plan $targetPlan, int $operatorId): array
+  {
     $lastSwitchAt = (int) DB::table('v2_plan_switch_logs')
       ->where('user_id', $user->id)
       ->max('created_at');
     $cooldown = 7 * 86400;
     if ($lastSwitchAt > 0 && time() - $lastSwitchAt < $cooldown) {
       $nextTime = date('Y-m-d H:i', $lastSwitchAt + $cooldown);
-      $this->sendMessage($msg, "每 7 天只能切换 1 次套餐，下次可切换时间：{$nextTime}");
-      return;
+      return [false, "每 7 天只能切换 1 次套餐，下次可切换时间：{$nextTime}"];
     }
 
     $logger = new PlanSwitchLogger();
     $before = $logger->snapshot($user);
-
-    $operatorId = (int) $msg->chat_id;
 
     $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan, $logger, $before, $operatorId) {
       $user->plan_id = $targetPlan->id;
@@ -466,11 +438,80 @@ class Plugin extends AbstractPlugin
     });
 
     if (!$switched) {
-      $this->sendMessage($msg, '切换失败，请稍后重试');
+      return [false, '切换失败，请稍后重试'];
+    }
+
+    return [true, "✅ 套餐已切换为：{$targetPlan->name}\n到期时间与已用流量保持不变，请更新订阅生效"];
+  }
+
+  /**
+   * 套餐切换按钮键盘
+   */
+  protected function buildSwitchKeyboard($candidates): array
+  {
+    $rows = [];
+    foreach ($candidates as $plan) {
+      $rows[] = [[
+        'text' => '切换 → ' . $plan->name,
+        'callback_data' => 'sw:p:' . $plan->id,
+      ]];
+    }
+    return $rows;
+  }
+
+  public function handleSwitchPlanCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
       return;
     }
 
-    $this->sendMessage($msg, "✅ 套餐已切换为：{$targetPlan->name}\n到期时间与已用流量保持不变，请更新订阅生效");
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    if (!$user->plan_id) {
+      $this->sendMessage($msg, '您当前没有套餐，无法切换');
+      return;
+    }
+
+    [$currentPlan, $candidates] = $this->getSwitchCandidates($user);
+    if (!$currentPlan) {
+      $this->sendMessage($msg, '当前套餐不存在，请联系管理员');
+      return;
+    }
+
+    if ($candidates->isEmpty()) {
+      $this->sendMessage($msg, '当前没有可切换的同价套餐');
+      return;
+    }
+
+    $args = $msg->args ?? [];
+    if (count($args) === 0) {
+      $lines = ["📦 当前套餐：{$currentPlan->name}", '', '可切换的同价套餐：'];
+      foreach ($candidates as $index => $plan) {
+        $lines[] = ($index + 1) . '. ' . $plan->name;
+      }
+      $lines[] = '';
+      $lines[] = '点击下方按钮切换，或发送 /switch 编号（每 7 天限 1 次）';
+
+      $this->telegramService->sendMessageWithKeyboard(
+        $msg->chat_id,
+        implode("\n", $lines),
+        $this->buildSwitchKeyboard($candidates),
+        'markdown'
+      );
+      return;
+    }
+
+    $index = (int) $args[0];
+    if ($index < 1 || $index > $candidates->count()) {
+      $this->sendMessage($msg, '无效的编号，请发送 /switch 查看可切换套餐');
+      return;
+    }
+
+    [$ok, $text] = $this->performPlanSwitch($user, $currentPlan, $candidates[$index - 1], (int) $msg->chat_id);
+    $this->sendMessage($msg, $text);
   }
 
   /**
@@ -526,6 +567,72 @@ class Plugin extends AbstractPlugin
     }
   }
 
+  /**
+   * 节点显示管理键盘：每个节点一个切换按钮
+   */
+  protected function buildNodesKeyboard(array $servers, array $hidden): array
+  {
+    $rows = [];
+    foreach ($servers as $server) {
+      $id = (int) $server['id'];
+      $isHidden = isset($hidden[$id]);
+      $name = $server['name'];
+      $label = ($isHidden ? '🚫 ' : '✅ ') . $name;
+      $rows[] = [[
+        'text' => $label,
+        'callback_data' => 'nd:t:' . $id,
+      ]];
+    }
+    return $rows;
+  }
+
+  /**
+   * 节点管理消息正文
+   */
+  protected function buildNodesText(array $servers, array $hidden): string
+  {
+    $visible = 0;
+    foreach ($servers as $server) {
+      if (!isset($hidden[(int) $server['id']])) {
+        $visible++;
+      }
+    }
+    $lines = [
+      '📡 节点显示管理（✅显示 / 🚫隐藏）',
+      '点击节点按钮切换显示/隐藏，至少保留 1 个可见节点',
+      "当前可见：{$visible}/" . count($servers),
+      '',
+    ];
+    foreach ($servers as $index => $server) {
+      $id = (int) $server['id'];
+      $mark = isset($hidden[$id]) ? '🚫' : '✅';
+      $lines[] = ($index + 1) . '. ' . $mark . ' ' . $server['name'] . ' (ID ' . $id . ')';
+    }
+    $lines[] = '';
+    $lines[] = '也可用命令：/hide 编号　/show 编号　/hide all　/show all';
+    $lines[] = '修改后请更新订阅生效';
+    return implode("\n", $lines);
+  }
+
+  /**
+   * 发送节点管理面板（文字 + 按钮）
+   */
+  protected function sendNodesPanel(object $msg, User $user): void
+  {
+    [$servers, $hidden] = $this->getNodeManageData($user);
+    if (count($servers) === 0) {
+      $this->sendMessage($msg, '您当前没有可用节点');
+      return;
+    }
+
+    $this->telegramService->sendMessageWithKeyboard(
+      $msg->chat_id,
+      $this->buildNodesText($servers, $hidden),
+      $this->buildNodesKeyboard($servers, $hidden),
+      'markdown'
+    );
+  }
+
   public function handleNodesCommand(object $msg): void
   {
     if (!$this->checkPrivateChat($msg)) {
@@ -537,24 +644,128 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    [$servers, $hidden] = $this->getNodeManageData($user);
-    if (count($servers) === 0) {
-      $this->sendMessage($msg, '您当前没有可用节点');
+    $this->sendNodesPanel($msg, $user);
+  }
+
+  /**
+   * 处理 inline keyboard 回调
+   */
+  protected function handleCallbackQuery(object $msg): bool
+  {
+    $data = $msg->callback_data ?? '';
+    $parts = explode(':', $data);
+    $prefix = $parts[0] ?? '';
+    $action = $parts[1] ?? '';
+    $target = $parts[2] ?? '';
+
+    if ($prefix !== 'nd' && $prefix !== 'sw') {
+      return false;
+    }
+
+    if (!($msg->is_private ?? false)) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '请在私聊中使用', true);
+      return true;
+    }
+
+    $user = User::where('telegram_id', $msg->chat_id)->first();
+    if (!$user) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '请先绑定账号', true);
+      return true;
+    }
+
+    if ($prefix === 'sw') {
+      $this->handleSwitchCallback($msg, $user, $action, $target);
+      return true;
+    }
+
+    $this->handleNodesCallback($msg, $user, $action, $target);
+    return true;
+  }
+
+  protected function handleSwitchCallback(object $msg, User $user, string $action, string $target): void
+  {
+    if ($action !== 'p') {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '未知操作', true);
       return;
     }
 
-    $lines = ['📡 节点显示管理（✅显示 / 🚫隐藏）', ''];
-    foreach ($servers as $index => $server) {
-      $id = (int) $server['id'];
-      $mark = isset($hidden[$id]) ? '🚫' : '✅';
-      $lines[] = ($index + 1) . '. ' . $mark . ' ' . $server['name'] . ' (ID ' . $id . ')';
+    [$currentPlan, $candidates] = $this->getSwitchCandidates($user);
+    if (!$currentPlan) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '当前套餐不存在', true);
+      return;
     }
-    $lines[] = '';
-    $lines[] = '隐藏：/hide 编号　显示：/show 编号';
-    $lines[] = '全部隐藏：/hide all　全部显示：/show all（至少保留 1 个可见节点）';
-    $lines[] = '修改后请更新订阅生效';
 
-    $this->sendLongMessage($msg, $lines);
+    $targetPlan = $candidates->firstWhere('id', (int) $target);
+    if (!$targetPlan) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '该套餐不可切换', true);
+      return;
+    }
+
+    [$ok, $text] = $this->performPlanSwitch($user, $currentPlan, $targetPlan, (int) $msg->chat_id);
+
+    $this->telegramService->answerCallbackQuery($msg->callback_id, $ok ? '切换成功' : '切换失败');
+
+    $this->telegramService->editMessageText(
+      $msg->chat_id,
+      (int) $msg->message_id,
+      $text,
+      null,
+      'markdown'
+    );
+  }
+
+  protected function handleNodesCallback(object $msg, User $user, string $action, string $target): void
+  {
+    if ($action !== 't') {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '未知操作', true);
+      return;
+    }
+
+    $serverId = (int) $target;
+    [$servers, $hidden] = $this->getNodeManageData($user);
+
+    $found = null;
+    foreach ($servers as $server) {
+      if ((int) $server['id'] === $serverId) {
+        $found = $server;
+        break;
+      }
+    }
+    if (!$found) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '节点不存在', true);
+      return;
+    }
+
+    $isHidden = isset($hidden[$serverId]);
+    $visibleCount = count($servers) - count($hidden);
+
+    if (!$isHidden) {
+      if ($visibleCount <= 1) {
+        $this->telegramService->answerCallbackQuery($msg->callback_id, '至少保留 1 个可见节点', true);
+        return;
+      }
+      DB::table('v2_user_hidden_servers')->insertOrIgnore([
+        'user_id' => $user->id,
+        'server_id' => $serverId,
+        'created_at' => time(),
+      ]);
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '已隐藏');
+    } else {
+      DB::table('v2_user_hidden_servers')
+        ->where('user_id', $user->id)
+        ->where('server_id', $serverId)
+        ->delete();
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '已显示');
+    }
+
+    [$servers, $hidden] = $this->getNodeManageData($user);
+    $this->telegramService->editMessageText(
+      $msg->chat_id,
+      (int) $msg->message_id,
+      $this->buildNodesText($servers, $hidden),
+      $this->buildNodesKeyboard($servers, $hidden),
+      'markdown'
+    );
   }
 
   public function handleHideNodeCommand(object $msg): void

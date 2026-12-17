@@ -32,6 +32,7 @@ class TelegramController extends Controller
         $data = $request->json()->all();
 
         $this->formatMessage($data);
+        $this->formatCallbackQuery($data);
         $this->formatChatJoinRequest($data);
         $this->handle();
     }
@@ -95,6 +96,30 @@ class TelegramController extends Controller
             $this->msg->message_type = 'reply_message';
             $this->msg->reply_text = $message['reply_to_message']['text'];
         }
+    }
+
+    private function formatCallbackQuery(array $data): void
+    {
+        $query = $data['callback_query'] ?? null;
+        if (!$query || !isset($query['data']))
+            return;
+
+        $message = $query['message'] ?? null;
+        if (!$message)
+            return;
+
+        $this->msg = (object) [
+            'command' => '',
+            'args' => [],
+            'callback_id' => $query['id'] ?? '',
+            'callback_data' => $query['data'],
+            'chat_id' => $message['chat']['id'] ?? ($query['from']['id'] ?? 0),
+            'message_id' => $message['message_id'] ?? 0,
+            'message_type' => 'callback_query',
+            'text' => $message['text'] ?? '',
+            'is_private' => ($message['chat']['type'] ?? '') === 'private',
+            'from_id' => $query['from']['id'] ?? 0,
+        ];
     }
 
     private function formatChatJoinRequest(array $data): void

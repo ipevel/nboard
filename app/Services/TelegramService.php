@@ -38,6 +38,44 @@ class TelegramService
         ]);
     }
 
+    public function sendMessageWithKeyboard(int $chatId, string $text, array $keyboard, string $parseMode = ''): object
+    {
+        $text = $parseMode === 'markdown' ? str_replace('_', '\\_', $text) : $text;
+
+        return $this->request('sendMessage', [
+            'chat_id' => $chatId,
+            'text' => $text,
+            'parse_mode' => $parseMode ?: null,
+            'reply_markup' => json_encode(['inline_keyboard' => $keyboard], JSON_UNESCAPED_UNICODE),
+        ]);
+    }
+
+    public function editMessageText(int $chatId, int $messageId, string $text, ?array $keyboard = null, string $parseMode = ''): object
+    {
+        $text = $parseMode === 'markdown' ? str_replace('_', '\\_', $text) : $text;
+
+        $params = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $text,
+            'parse_mode' => $parseMode ?: null,
+        ];
+        if ($keyboard !== null) {
+            $params['reply_markup'] = json_encode(['inline_keyboard' => $keyboard], JSON_UNESCAPED_UNICODE);
+        }
+
+        return $this->request('editMessageText', $params);
+    }
+
+    public function answerCallbackQuery(string $callbackQueryId, string $text = '', bool $showAlert = false): object
+    {
+        return $this->request('answerCallbackQuery', [
+            'callback_query_id' => $callbackQueryId,
+            'text' => $text,
+            'show_alert' => $showAlert ? 'true' : 'false',
+        ]);
+    }
+
     public function approveChatJoinRequest(int $chatId, int $userId): void
     {
         $this->request('approveChatJoinRequest', [
