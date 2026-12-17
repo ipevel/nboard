@@ -470,7 +470,7 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $this->sendMessage($msg, "✅ 套餐已切换为：{$targetPlan->name}\n到期时间与已用流量保持不变，请重新获取订阅");
+    $this->sendMessage($msg, "✅ 套餐已切换为：{$targetPlan->name}\n到期时间与已用流量保持不变，请更新订阅生效");
   }
 
   /**
@@ -552,7 +552,7 @@ class Plugin extends AbstractPlugin
     $lines[] = '';
     $lines[] = '隐藏：/hide 编号　显示：/show 编号';
     $lines[] = '全部隐藏：/hide all　全部显示：/show all（至少保留 1 个可见节点）';
-    $lines[] = '修改后请重新获取订阅生效';
+    $lines[] = '修改后请更新订阅生效';
 
     $this->sendLongMessage($msg, $lines);
   }
@@ -596,7 +596,8 @@ class Plugin extends AbstractPlugin
         ]);
         $count++;
       }
-      $this->sendMessage($msg, "🚫 已隐藏 {$count} 个节点（保留 1 个可见）\n请重新获取订阅生效");
+      $this->sendMessage($msg, "🚫 已隐藏 {$count} 个节点（保留 1 个可见）\n请更新订阅生效");
+      $this->handleNodesCommand($msg);
       return;
     }
 
@@ -623,7 +624,8 @@ class Plugin extends AbstractPlugin
       'created_at' => time(),
     ]);
 
-    $this->sendMessage($msg, "🚫 已隐藏：{$server['name']}\n请重新获取订阅生效");
+    $this->sendMessage($msg, "🚫 已隐藏：{$server['name']}\n请更新订阅生效");
+    $this->handleNodesCommand($msg);
   }
 
   public function handleShowNodeCommand(object $msg): void
@@ -647,7 +649,8 @@ class Plugin extends AbstractPlugin
 
     if (strtolower(trim($args[0])) === 'all') {
       $count = DB::table('v2_user_hidden_servers')->where('user_id', $user->id)->delete();
-      $this->sendMessage($msg, "✅ 已显示全部节点（恢复 {$count} 个）\n请重新获取订阅生效");
+      $this->sendMessage($msg, "✅ 已显示全部节点（恢复 {$count} 个）\n请更新订阅生效");
+      $this->handleNodesCommand($msg);
       return;
     }
 
@@ -669,7 +672,8 @@ class Plugin extends AbstractPlugin
       ->where('server_id', $id)
       ->delete();
 
-    $this->sendMessage($msg, "✅ 已显示：{$server['name']}\n请重新获取订阅生效");
+    $this->sendMessage($msg, "✅ 已显示：{$server['name']}\n请更新订阅生效");
+    $this->handleNodesCommand($msg);
   }
 
   public function handleUnbindCommand(object $msg): void
