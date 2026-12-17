@@ -438,7 +438,9 @@ class Plugin extends AbstractPlugin
     $logger = new PlanSwitchLogger();
     $before = $logger->snapshot($user);
 
-    $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan, $logger, $before) {
+    $operatorId = (int) $msg->chat_id;
+
+    $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan, $logger, $before, $operatorId) {
       $user->plan_id = $targetPlan->id;
       $user->group_id = $targetPlan->group_id;
 
@@ -451,7 +453,7 @@ class Plugin extends AbstractPlugin
         (int) $currentPlan->id,
         (int) $targetPlan->id,
         PlanSwitchLogger::SOURCE_TELEGRAM,
-        (int) $msg->chat_id,
+        $operatorId,
         $before,
         $logger->snapshot($user)
       );
