@@ -563,17 +563,12 @@ class Plugin extends AbstractPlugin
     }
     $lines = [
       '📡 节点显示管理（✅显示 / 🚫隐藏）',
-      '点击节点按钮切换显示/隐藏，至少保留 1 个可见节点',
+      '点击下方节点按钮切换显示/隐藏，至少保留 1 个可见节点',
+      '',
       "当前可见：{$visible}/" . count($servers),
       '',
+      '修改后请更新订阅生效',
     ];
-    foreach ($servers as $index => $server) {
-      $id = (int) $server['id'];
-      $mark = isset($hidden[$id]) ? '🚫' : '✅';
-      $lines[] = ($index + 1) . '. ' . $mark . ' ' . $server['name'] . ' (ID ' . $id . ')';
-    }
-    $lines[] = '';
-    $lines[] = '修改后请更新订阅生效';
     return implode("\n", $lines);
   }
 
