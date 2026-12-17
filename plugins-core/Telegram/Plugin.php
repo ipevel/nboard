@@ -28,8 +28,6 @@ class Plugin extends AbstractPlugin
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
     '/switch' => ['description' => '切换同价套餐', 'handler' => 'handleSwitchPlanCommand'],
     '/nodes' => ['description' => '节点显示管理', 'handler' => 'handleNodesCommand'],
-    '/hide' => ['description' => '隐藏节点', 'handler' => 'handleHideNodeCommand'],
-    '/show' => ['description' => '显示节点', 'handler' => 'handleShowNodeCommand'],
     '/unbind' => ['description' => '解绑账号', 'handler' => 'handleUnbindCommand'],
   ];
 
@@ -486,32 +484,19 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $args = $msg->args ?? [];
-    if (count($args) === 0) {
-      $lines = ["📦 当前套餐：{$currentPlan->name}", '', '可切换的同价套餐：'];
-      foreach ($candidates as $index => $plan) {
-        $lines[] = ($index + 1) . '. ' . $plan->name;
-      }
-      $lines[] = '';
-      $lines[] = '点击下方按钮切换，或发送 /switch 编号（每 7 天限 1 次）';
-
-      $this->telegramService->sendMessageWithKeyboard(
-        $msg->chat_id,
-        implode("\n", $lines),
-        $this->buildSwitchKeyboard($candidates),
-        'markdown'
-      );
-      return;
+    $lines = ["📦 当前套餐：{$currentPlan->name}", '', '可切换的同价套餐：'];
+    foreach ($candidates as $plan) {
+      $lines[] = '• ' . $plan->name;
     }
+    $lines[] = '';
+    $lines[] = '点击下方按钮切换（每 7 天限 1 次）';
 
-    $index = (int) $args[0];
-    if ($index < 1 || $index > $candidates->count()) {
-      $this->sendMessage($msg, '无效的编号，请发送 /switch 查看可切换套餐');
-      return;
-    }
-
-    [$ok, $text] = $this->performPlanSwitch($user, $currentPlan, $candidates[$index - 1], (int) $msg->chat_id);
-    $this->sendMessage($msg, $text);
+    $this->telegramService->sendMessageWithKeyboard(
+      $msg->chat_id,
+      implode("\n", $lines),
+      $this->buildSwitchKeyboard($candidates),
+      'markdown'
+    );
   }
 
   /**
@@ -544,27 +529,6 @@ class Plugin extends AbstractPlugin
       ->all();
 
     return [$servers, array_flip($hidden)];
-  }
-
-  /**
-   * 分段发送长列表，避免超出 Telegram 消息长度限制
-   */
-  protected function sendLongMessage(object $msg, array $lines): void
-  {
-    $chunk = [];
-    $length = 0;
-    foreach ($lines as $line) {
-      if ($length + mb_strlen($line) > 3000) {
-        $this->sendMessage($msg, implode("\n", $chunk));
-        $chunk = [];
-        $length = 0;
-      }
-      $chunk[] = $line;
-      $length += mb_strlen($line) + 1;
-    }
-    if ($chunk) {
-      $this->sendMessage($msg, implode("\n", $chunk));
-    }
   }
 
   /**
@@ -609,7 +573,6 @@ class Plugin extends AbstractPlugin
       $lines[] = ($index + 1) . '. ' . $mark . ' ' . $server['name'] . ' (ID ' . $id . ')';
     }
     $lines[] = '';
-    $lines[] = '也可用命令：/hide 编号　/show 编号　/hide all　/show all';
     $lines[] = '修改后请更新订阅生效';
     return implode("\n", $lines);
   }
@@ -766,125 +729,6 @@ class Plugin extends AbstractPlugin
       $this->buildNodesKeyboard($servers, $hidden),
       'markdown'
     );
-  }
-
-  public function handleHideNodeCommand(object $msg): void
-  {
-    if (!$this->checkPrivateChat($msg)) {
-      return;
-    }
-
-    $user = $this->getBoundUser($msg);
-    if (!$user) {
-      return;
-    }
-
-    $args = $msg->args ?? [];
-    if (count($args) === 0) {
-      $this->sendMessage($msg, '用法：/hide 编号 或 /hide all（先发送 /nodes 查看编号）');
-      return;
-    }
-
-    [$servers, $hidden] = $this->getNodeManageData($user);
-    $visible = array_filter($servers, fn($server) => !isset($hidden[(int) $server['id']]));
-
-    if (strtolower(trim($args[0])) === 'all') {
-      if (count($visible) <= 1) {
-        $this->sendMessage($msg, '至少需要保留 1 个可见节点');
-        return;
-      }
-      $keep = (int) reset($visible)['id'];
-      $count = 0;
-      foreach ($visible as $server) {
-        $id = (int) $server['id'];
-        if ($id === $keep) {
-          continue;
-        }
-        DB::table('v2_user_hidden_servers')->insertOrIgnore([
-          'user_id' => $user->id,
-          'server_id' => $id,
-          'created_at' => time(),
-        ]);
-        $count++;
-      }
-      $this->sendMessage($msg, "🚫 已隐藏 {$count} 个节点（保留 1 个可见）\n请更新订阅生效");
-      $this->handleNodesCommand($msg);
-      return;
-    }
-
-    $index = (int) $args[0];
-    if ($index < 1 || $index > count($servers)) {
-      $this->sendMessage($msg, '无效编号，请发送 /nodes 查看列表');
-      return;
-    }
-
-    $server = $servers[$index - 1];
-    $id = (int) $server['id'];
-    if (isset($hidden[$id])) {
-      $this->sendMessage($msg, '该节点已经是隐藏状态');
-      return;
-    }
-    if (count($visible) <= 1) {
-      $this->sendMessage($msg, '至少需要保留 1 个可见节点');
-      return;
-    }
-
-    DB::table('v2_user_hidden_servers')->insertOrIgnore([
-      'user_id' => $user->id,
-      'server_id' => $id,
-      'created_at' => time(),
-    ]);
-
-    $this->sendMessage($msg, "🚫 已隐藏：{$server['name']}\n请更新订阅生效");
-    $this->handleNodesCommand($msg);
-  }
-
-  public function handleShowNodeCommand(object $msg): void
-  {
-    if (!$this->checkPrivateChat($msg)) {
-      return;
-    }
-
-    $user = $this->getBoundUser($msg);
-    if (!$user) {
-      return;
-    }
-
-    $args = $msg->args ?? [];
-    if (count($args) === 0) {
-      $this->sendMessage($msg, '用法：/show 编号 或 /show all（先发送 /nodes 查看编号）');
-      return;
-    }
-
-    [$servers, $hidden] = $this->getNodeManageData($user);
-
-    if (strtolower(trim($args[0])) === 'all') {
-      $count = DB::table('v2_user_hidden_servers')->where('user_id', $user->id)->delete();
-      $this->sendMessage($msg, "✅ 已显示全部节点（恢复 {$count} 个）\n请更新订阅生效");
-      $this->handleNodesCommand($msg);
-      return;
-    }
-
-    $index = (int) $args[0];
-    if ($index < 1 || $index > count($servers)) {
-      $this->sendMessage($msg, '无效编号，请发送 /nodes 查看列表');
-      return;
-    }
-
-    $server = $servers[$index - 1];
-    $id = (int) $server['id'];
-    if (!isset($hidden[$id])) {
-      $this->sendMessage($msg, '该节点已经是显示状态');
-      return;
-    }
-
-    DB::table('v2_user_hidden_servers')
-      ->where('user_id', $user->id)
-      ->where('server_id', $id)
-      ->delete();
-
-    $this->sendMessage($msg, "✅ 已显示：{$server['name']}\n请更新订阅生效");
-    $this->handleNodesCommand($msg);
   }
 
   public function handleUnbindCommand(object $msg): void
