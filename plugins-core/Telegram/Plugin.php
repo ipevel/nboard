@@ -24,8 +24,7 @@ class Plugin extends AbstractPlugin
   protected array $commandConfigs = [
     '/start' => ['description' => '开始使用', 'handler' => 'handleStartCommand'],
     '/bind' => ['description' => '绑定账号', 'handler' => 'handleBindCommand'],
-    '/traffic' => ['description' => '查看流量', 'handler' => 'handleTrafficCommand'],
-    '/me' => ['description' => '账号总览', 'handler' => 'handleMeCommand'],
+    '/traffic' => ['description' => '账号与流量', 'handler' => 'handleTrafficCommand'],
     '/notify' => ['description' => '通知设置', 'handler' => 'handleNotifyCommand'],
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
     '/switch' => ['description' => '切换同价套餐', 'handler' => 'handleSwitchPlanCommand'],
@@ -340,33 +339,6 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $transferUsed = $user->u + $user->d;
-    $transferTotal = $user->transfer_enable;
-    $transferRemaining = $transferTotal - $transferUsed;
-    $usagePercentage = $transferTotal > 0 ? ($transferUsed / $transferTotal) * 100 : 0;
-
-    $text = sprintf(
-      "📊 流量使用情况\n\n已用流量：%sG\n总流量：%sG\n剩余流量：%sG\n使用率：%.2f%%",
-      $this->transferToGBString($transferUsed),
-      $this->transferToGBString($transferTotal),
-      $this->transferToGBString($transferRemaining),
-      $usagePercentage
-    );
-
-    $this->sendMessage($msg, $text);
-  }
-
-  public function handleMeCommand(object $msg): void
-  {
-    if (!$this->checkPrivateChat($msg)) {
-      return;
-    }
-
-    $user = $this->getBoundUser($msg);
-    if (!$user) {
-      return;
-    }
-
     $used = $user->u + $user->d;
     $total = $user->transfer_enable;
     $remaining = max(0, $total - $used);
@@ -385,19 +357,23 @@ class Plugin extends AbstractPlugin
     $symbol = admin_setting('currency_symbol', '¥');
 
     $lines = [
-      '👤 账号总览',
+      '📊 账号与流量',
       '',
       '📧 邮箱：' . $user->email,
       "📦 套餐：{$planName}",
       "⏳ 到期：{$expireText}",
       "🔄 下次重置：{$resetText}",
-      "📊 流量：{$this->transferToGBString($used)}GB / {$this->transferToGBString($total)}GB（{$percent}%）",
-      "📈 剩余：{$this->transferToGBString($remaining)}GB",
       "📱 设备上限：{$deviceText}",
       "💳 余额：{$symbol}" . number_format($user->balance / 100, 2, '.', ''),
       "💰 佣金：{$symbol}" . number_format($user->commission_balance / 100, 2, '.', ''),
       '',
-      '发送 /traffic 查看流量详情，/notify 设置通知',
+      '📡 流量使用情况',
+      "已用流量：{$this->transferToGBString($used)}GB",
+      "总流量：{$this->transferToGBString($total)}GB",
+      "剩余流量：{$this->transferToGBString($remaining)}GB",
+      "使用率：{$percent}%",
+      '',
+      '发送 /notify 设置通知',
     ];
 
     $this->sendMessage($msg, implode("\n", $lines));
