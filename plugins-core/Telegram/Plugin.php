@@ -3,6 +3,7 @@
 namespace Plugin\Telegram;
 
 use App\Models\Order;
+use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Plugin\AbstractPlugin;
@@ -10,6 +11,7 @@ use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
 use App\Services\TicketService;
 use App\Utils\Helper;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class Plugin extends AbstractPlugin
@@ -22,6 +24,7 @@ class Plugin extends AbstractPlugin
     '/bind' => ['description' => '绑定账号', 'handler' => 'handleBindCommand'],
     '/traffic' => ['description' => '查看流量', 'handler' => 'handleTrafficCommand'],
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
+    '/switch' => ['description' => '切换同价套餐', 'handler' => 'handleSwitchPlanCommand'],
     '/unbind' => ['description' => '解绑账号', 'handler' => 'handleUnbindCommand'],
   ];
 
@@ -362,6 +365,116 @@ class Plugin extends AbstractPlugin
     $text = sprintf("🔗 您的订阅链接：\n\n%s", $subscribeUrl);
 
     $this->sendMessage($msg, $text);
+  }
+
+  public function handleSwitchPlanCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    if (!$user->plan_id) {
+      $this->sendMessage($msg, '您当前没有套餐，无法切换');
+      return;
+    }
+
+    $currentPlan = Plan::find($user->plan_id);
+    if (!$currentPlan) {
+      $this->sendMessage($msg, '当前套餐不存在，请联系管理员');
+      return;
+    }
+
+    $candidates = Plan::query()
+      ->where('sell', 1)
+      ->where('show', 1)
+      ->where('id', '!=', $currentPlan->id)
+      ->orderBy('sort')
+      ->orderBy('id')
+      ->get()
+      ->filter(fn($plan) => $this->priceSignature($plan) === $this->priceSignature($currentPlan))
+      ->values();
+
+    if ($candidates->isEmpty()) {
+      $this->sendMessage($msg, '当前没有可切换的同价套餐');
+      return;
+    }
+
+    $args = $msg->args ?? [];
+    if (count($args) === 0) {
+      $lines = ["📦 当前套餐：{$currentPlan->name}", '', '可切换的同价套餐：'];
+      foreach ($candidates as $index => $plan) {
+        $lines[] = ($index + 1) . '. ' . $plan->name;
+      }
+      $lines[] = '';
+      $lines[] = '发送 /switch 编号 进行切换（每 7 天限 1 次）';
+      $this->sendMessage($msg, implode("\n", $lines));
+      return;
+    }
+
+    $index = (int) $args[0];
+    if ($index < 1 || $index > $candidates->count()) {
+      $this->sendMessage($msg, '无效的编号，请发送 /switch 查看可切换套餐');
+      return;
+    }
+
+    $targetPlan = $candidates[$index - 1];
+
+    $lastSwitchAt = (int) DB::table('v2_plan_switch_logs')
+      ->where('user_id', $user->id)
+      ->max('created_at');
+    $cooldown = 7 * 86400;
+    if ($lastSwitchAt > 0 && time() - $lastSwitchAt < $cooldown) {
+      $nextTime = date('Y-m-d H:i', $lastSwitchAt + $cooldown);
+      $this->sendMessage($msg, "每 7 天只能切换 1 次套餐，下次可切换时间：{$nextTime}");
+      return;
+    }
+
+    $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan) {
+      $user->plan_id = $targetPlan->id;
+      $user->group_id = $targetPlan->group_id;
+
+      if (!$user->save()) {
+        return false;
+      }
+
+      DB::table('v2_plan_switch_logs')->insert([
+        'user_id' => $user->id,
+        'from_plan_id' => $currentPlan->id,
+        'to_plan_id' => $targetPlan->id,
+        'created_at' => time(),
+      ]);
+
+      return true;
+    });
+
+    if (!$switched) {
+      $this->sendMessage($msg, '切换失败，请稍后重试');
+      return;
+    }
+
+    $this->sendMessage($msg, "✅ 套餐已切换为：{$targetPlan->name}\n到期时间与已用流量保持不变，请重新获取订阅");
+  }
+
+  /**
+   * 生成套餐价格签名，仅比较非空价格项，用于判断是否同价
+   */
+  protected function priceSignature(Plan $plan): string
+  {
+    $prices = is_array($plan->prices) ? $plan->prices : [];
+    $normalized = [];
+    foreach ($prices as $period => $value) {
+      if ($value === null || $value === '') {
+        continue;
+      }
+      $normalized[$period] = (string) $value;
+    }
+    ksort($normalized);
+    return json_encode($normalized);
   }
 
   public function handleUnbindCommand(object $msg): void
