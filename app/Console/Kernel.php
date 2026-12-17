@@ -40,6 +40,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('reset:log')->daily()->onOneServer();
         // send
         $schedule->command('send:remindMail', ['--force'])->dailyAt('11:30')->onOneServer();
+        $schedule->command('send:telegramRemind')->dailyAt('11:30')->onOneServer()->withoutOverlapping(5);
+        $schedule->command('send:telegramDailyReport')->dailyAt('09:00')->onOneServer()->withoutOverlapping(5);
         // horizon metrics
         $schedule->command('horizon:snapshot')->everyFiveMinutes()->onOneServer();
         // cleanup stale online_count (GC for Redis TTL expiration)

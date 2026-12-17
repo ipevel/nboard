@@ -25,6 +25,8 @@ class Plugin extends AbstractPlugin
     '/start' => ['description' => '开始使用', 'handler' => 'handleStartCommand'],
     '/bind' => ['description' => '绑定账号', 'handler' => 'handleBindCommand'],
     '/traffic' => ['description' => '查看流量', 'handler' => 'handleTrafficCommand'],
+    '/me' => ['description' => '账号总览', 'handler' => 'handleMeCommand'],
+    '/notify' => ['description' => '通知设置', 'handler' => 'handleNotifyCommand'],
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
     '/switch' => ['description' => '切换同价套餐', 'handler' => 'handleSwitchPlanCommand'],
     '/nodes' => ['description' => '节点显示管理', 'handler' => 'handleNodesCommand'],
@@ -354,6 +356,96 @@ class Plugin extends AbstractPlugin
     $this->sendMessage($msg, $text);
   }
 
+  public function handleMeCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    $used = $user->u + $user->d;
+    $total = $user->transfer_enable;
+    $remaining = max(0, $total - $used);
+    $percent = $total > 0 ? round($used / $total * 100, 2) : 0;
+
+    $planName = $user->plan_id ? (Plan::find($user->plan_id)?->name ?? '未知套餐') : '无套餐';
+    $expireText = $user->expired_at ? date('Y-m-d H:i', $user->expired_at) : '长期有效';
+    if ($user->expired_at) {
+      $days = max(0, (int) ceil(($user->expired_at - time()) / 86400));
+      $expireText .= "（剩余 {$days} 天）";
+    }
+    $resetText = $user->next_reset_at
+      ? date('Y-m-d H:i', $user->next_reset_at)
+      : '不重置';
+    $deviceText = $user->device_limit > 0 ? $user->device_limit . ' 台' : '不限';
+    $symbol = admin_setting('currency_symbol', '¥');
+
+    $lines = [
+      '👤 账号总览',
+      '',
+      '📧 邮箱：' . $user->email,
+      "📦 套餐：{$planName}",
+      "⏳ 到期：{$expireText}",
+      "🔄 下次重置：{$resetText}",
+      "📊 流量：{$this->transferToGBString($used)}GB / {$this->transferToGBString($total)}GB（{$percent}%）",
+      "📈 剩余：{$this->transferToGBString($remaining)}GB",
+      "📱 设备上限：{$deviceText}",
+      "💳 余额：{$symbol}" . number_format($user->balance / 100, 2, '.', ''),
+      "💰 佣金：{$symbol}" . number_format($user->commission_balance / 100, 2, '.', ''),
+      '',
+      '发送 /traffic 查看流量详情，/notify 设置通知',
+    ];
+
+    $this->sendMessage($msg, implode("\n", $lines));
+  }
+
+  protected function buildNotifyText(User $user): string
+  {
+    $expire = $user->remind_expire ? '已开启' : '已关闭';
+    $traffic = $user->remind_traffic ? '已开启' : '已关闭';
+    $daily = $user->telegram_daily_report ? '已开启' : '已关闭';
+
+    return "⚙️ 通知设置\n\n"
+      . "🔔 到期提醒：{$expire}\n"
+      . "📡 流量提醒：{$traffic}\n"
+      . "📊 每日流量日报：{$daily}\n\n"
+      . "规则：到期前 24 小时提醒；流量用到 80% 提醒；日报每天 09:00 推送昨日用量。\n"
+      . "点击按钮切换开关";
+  }
+
+  protected function buildNotifyKeyboard(User $user): array
+  {
+    $mark = fn($enabled) => $enabled ? '✅' : '🚫';
+    return [
+      [['text' => '到期提醒 ' . $mark($user->remind_expire), 'callback_data' => 'nt:e']],
+      [['text' => '流量提醒 ' . $mark($user->remind_traffic), 'callback_data' => 'nt:t']],
+      [['text' => '每日流量日报 ' . $mark($user->telegram_daily_report), 'callback_data' => 'nt:d']],
+    ];
+  }
+
+  public function handleNotifyCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    $this->telegramService->sendMessageWithKeyboard(
+      $msg->chat_id,
+      $this->buildNotifyText($user),
+      $this->buildNotifyKeyboard($user),
+      'markdown'
+    );
+  }
+
   public function handleGetLatestUrlCommand(object $msg): void
   {
     if (!$this->checkPrivateChat($msg)) {
@@ -616,7 +708,7 @@ class Plugin extends AbstractPlugin
     $action = $parts[1] ?? '';
     $target = $parts[2] ?? '';
 
-    if ($prefix !== 'nd' && $prefix !== 'sw') {
+    if ($prefix !== 'nd' && $prefix !== 'sw' && $prefix !== 'nt') {
       return false;
     }
 
@@ -633,6 +725,11 @@ class Plugin extends AbstractPlugin
 
     if ($prefix === 'sw') {
       $this->handleSwitchCallback($msg, $user, $action, $target);
+      return true;
+    }
+
+    if ($prefix === 'nt') {
+      $this->handleNotifyCallback($msg, $user, $action);
       return true;
     }
 
@@ -668,6 +765,43 @@ class Plugin extends AbstractPlugin
       (int) $msg->message_id,
       $text,
       null,
+      'markdown'
+    );
+  }
+
+  protected function handleNotifyCallback(object $msg, User $user, string $action): void
+  {
+    $field = match ($action) {
+      'e' => 'remind_expire',
+      't' => 'remind_traffic',
+      'd' => 'telegram_daily_report',
+      default => null,
+    };
+
+    if (!$field) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '未知操作', true);
+      return;
+    }
+
+    $user->{$field} = !$user->{$field};
+    if (!$user->save()) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '保存失败', true);
+      return;
+    }
+
+    $label = match ($action) {
+      'e' => '到期提醒',
+      't' => '流量提醒',
+      'd' => '每日流量日报',
+    };
+    $state = $user->{$field} ? '已开启' : '已关闭';
+
+    $this->telegramService->answerCallbackQuery($msg->callback_id, "{$label}{$state}");
+    $this->telegramService->editMessageText(
+      $msg->chat_id,
+      (int) $msg->message_id,
+      $this->buildNotifyText($user),
+      $this->buildNotifyKeyboard($user),
       'markdown'
     );
   }
