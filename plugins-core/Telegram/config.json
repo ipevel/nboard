@@ -40,7 +40,7 @@
         },
         "start_unbind_guide": {
             "type": "text",
-            "default": "📋 可用命令：\\n/traffic - 查看流量使用情况\\n/getlatesturl - 获取订阅链接\\n/switch - 切换同价套餐\\n/unbind - 解绑账号",
+            "default": "📋 可用命令：\\n/traffic - 查看流量使用情况\\n/getlatesturl - 获取订阅链接\\n/switch - 切换同价套餐\\n/nodes - 管理节点显示\\n/unbind - 解绑账号",
             "label": "已绑定用户命令列表",
             "description": "已绑定用户显示的命令列表"
         },
@@ -58,7 +58,7 @@
         },
         "help_text": {
             "type": "text",
-            "default": "请使用以下命令：\\n/bind - 绑定账号\\n/traffic - 查看流量\\n/getlatesturl - 获取最新链接\\n/switch - 切换同价套餐",
+            "default": "请使用以下命令：\\n/bind - 绑定账号\\n/traffic - 查看流量\\n/getlatesturl - 获取最新链接\\n/switch - 切换同价套餐\\n/nodes - 管理节点显示",
             "label": "帮助文本",
             "description": "未知命令时显示的帮助文本"
         }

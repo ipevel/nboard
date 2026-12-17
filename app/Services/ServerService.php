@@ -52,10 +52,19 @@ class ServerService
      * @param User $user
      * @return array
      */
-    public static function getAvailableServers(User $user): array
+    public static function getAvailableServers(User $user, bool $applyHidden = true): array
     {
+        $hiddenIds = [];
+        if ($applyHidden) {
+            $hiddenIds = \Illuminate\Support\Facades\DB::table('v2_user_hidden_servers')
+                ->where('user_id', $user->id)
+                ->pluck('server_id')
+                ->toArray();
+        }
+
         $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)
             ->where('show', true)
+            ->when(!empty($hiddenIds), fn ($query) => $query->whereNotIn('id', $hiddenIds))
             ->where(function ($query) {
                 $query->whereNull('transfer_enable')
                     ->orWhere('transfer_enable', 0)

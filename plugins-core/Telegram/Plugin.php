@@ -7,6 +7,7 @@ use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\PlanSwitchLogger;
+use App\Services\ServerService;
 use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
@@ -26,6 +27,9 @@ class Plugin extends AbstractPlugin
     '/traffic' => ['description' => '查看流量', 'handler' => 'handleTrafficCommand'],
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
     '/switch' => ['description' => '切换同价套餐', 'handler' => 'handleSwitchPlanCommand'],
+    '/nodes' => ['description' => '节点显示管理', 'handler' => 'handleNodesCommand'],
+    '/hide' => ['description' => '隐藏节点', 'handler' => 'handleHideNodeCommand'],
+    '/show' => ['description' => '显示节点', 'handler' => 'handleShowNodeCommand'],
     '/unbind' => ['description' => '解绑账号', 'handler' => 'handleUnbindCommand'],
   ];
 
@@ -484,6 +488,188 @@ class Plugin extends AbstractPlugin
     }
     ksort($normalized);
     return json_encode($normalized);
+  }
+
+  /**
+   * 获取用户全部可用节点及隐藏记录（不过滤隐藏），用于节点显示管理
+   */
+  protected function getNodeManageData(User $user): array
+  {
+    $servers = ServerService::getAvailableServers($user, false);
+    $hidden = DB::table('v2_user_hidden_servers')
+      ->where('user_id', $user->id)
+      ->pluck('server_id')
+      ->map(fn($id) => (int) $id)
+      ->all();
+
+    return [$servers, array_flip($hidden)];
+  }
+
+  /**
+   * 分段发送长列表，避免超出 Telegram 消息长度限制
+   */
+  protected function sendLongMessage(object $msg, array $lines): void
+  {
+    $chunk = [];
+    $length = 0;
+    foreach ($lines as $line) {
+      if ($length + mb_strlen($line) > 3000) {
+        $this->sendMessage($msg, implode("\n", $chunk));
+        $chunk = [];
+        $length = 0;
+      }
+      $chunk[] = $line;
+      $length += mb_strlen($line) + 1;
+    }
+    if ($chunk) {
+      $this->sendMessage($msg, implode("\n", $chunk));
+    }
+  }
+
+  public function handleNodesCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    [$servers, $hidden] = $this->getNodeManageData($user);
+    if (count($servers) === 0) {
+      $this->sendMessage($msg, '您当前没有可用节点');
+      return;
+    }
+
+    $lines = ['📡 节点显示管理（✅显示 / 🚫隐藏）', ''];
+    foreach ($servers as $index => $server) {
+      $id = (int) $server['id'];
+      $mark = isset($hidden[$id]) ? '🚫' : '✅';
+      $lines[] = ($index + 1) . '. ' . $mark . ' ' . $server['name'] . ' (ID ' . $id . ')';
+    }
+    $lines[] = '';
+    $lines[] = '隐藏：/hide 编号　显示：/show 编号';
+    $lines[] = '全部隐藏：/hide all　全部显示：/show all（至少保留 1 个可见节点）';
+    $lines[] = '修改后请重新获取订阅生效';
+
+    $this->sendLongMessage($msg, $lines);
+  }
+
+  public function handleHideNodeCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    $args = $msg->args ?? [];
+    if (count($args) === 0) {
+      $this->sendMessage($msg, '用法：/hide 编号 或 /hide all（先发送 /nodes 查看编号）');
+      return;
+    }
+
+    [$servers, $hidden] = $this->getNodeManageData($user);
+    $visible = array_filter($servers, fn($server) => !isset($hidden[(int) $server['id']]));
+
+    if (strtolower(trim($args[0])) === 'all') {
+      if (count($visible) <= 1) {
+        $this->sendMessage($msg, '至少需要保留 1 个可见节点');
+        return;
+      }
+      $keep = (int) reset($visible)['id'];
+      $count = 0;
+      foreach ($visible as $server) {
+        $id = (int) $server['id'];
+        if ($id === $keep) {
+          continue;
+        }
+        DB::table('v2_user_hidden_servers')->insertOrIgnore([
+          'user_id' => $user->id,
+          'server_id' => $id,
+          'created_at' => time(),
+        ]);
+        $count++;
+      }
+      $this->sendMessage($msg, "🚫 已隐藏 {$count} 个节点（保留 1 个可见）\n请重新获取订阅生效");
+      return;
+    }
+
+    $index = (int) $args[0];
+    if ($index < 1 || $index > count($servers)) {
+      $this->sendMessage($msg, '无效编号，请发送 /nodes 查看列表');
+      return;
+    }
+
+    $server = $servers[$index - 1];
+    $id = (int) $server['id'];
+    if (isset($hidden[$id])) {
+      $this->sendMessage($msg, '该节点已经是隐藏状态');
+      return;
+    }
+    if (count($visible) <= 1) {
+      $this->sendMessage($msg, '至少需要保留 1 个可见节点');
+      return;
+    }
+
+    DB::table('v2_user_hidden_servers')->insertOrIgnore([
+      'user_id' => $user->id,
+      'server_id' => $id,
+      'created_at' => time(),
+    ]);
+
+    $this->sendMessage($msg, "🚫 已隐藏：{$server['name']}\n请重新获取订阅生效");
+  }
+
+  public function handleShowNodeCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = $this->getBoundUser($msg);
+    if (!$user) {
+      return;
+    }
+
+    $args = $msg->args ?? [];
+    if (count($args) === 0) {
+      $this->sendMessage($msg, '用法：/show 编号 或 /show all（先发送 /nodes 查看编号）');
+      return;
+    }
+
+    [$servers, $hidden] = $this->getNodeManageData($user);
+
+    if (strtolower(trim($args[0])) === 'all') {
+      $count = DB::table('v2_user_hidden_servers')->where('user_id', $user->id)->delete();
+      $this->sendMessage($msg, "✅ 已显示全部节点（恢复 {$count} 个）\n请重新获取订阅生效");
+      return;
+    }
+
+    $index = (int) $args[0];
+    if ($index < 1 || $index > count($servers)) {
+      $this->sendMessage($msg, '无效编号，请发送 /nodes 查看列表');
+      return;
+    }
+
+    $server = $servers[$index - 1];
+    $id = (int) $server['id'];
+    if (!isset($hidden[$id])) {
+      $this->sendMessage($msg, '该节点已经是显示状态');
+      return;
+    }
+
+    DB::table('v2_user_hidden_servers')
+      ->where('user_id', $user->id)
+      ->where('server_id', $id)
+      ->delete();
+
+    $this->sendMessage($msg, "✅ 已显示：{$server['name']}\n请重新获取订阅生效");
   }
 
   public function handleUnbindCommand(object $msg): void
