@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\PlanSwitchLogger;
 use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
@@ -434,7 +435,10 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan) {
+    $logger = new PlanSwitchLogger();
+    $before = $logger->snapshot($user);
+
+    $switched = DB::transaction(function () use ($user, $currentPlan, $targetPlan, $logger, $before) {
       $user->plan_id = $targetPlan->id;
       $user->group_id = $targetPlan->group_id;
 
@@ -442,12 +446,15 @@ class Plugin extends AbstractPlugin
         return false;
       }
 
-      DB::table('v2_plan_switch_logs')->insert([
-        'user_id' => $user->id,
-        'from_plan_id' => $currentPlan->id,
-        'to_plan_id' => $targetPlan->id,
-        'created_at' => time(),
-      ]);
+      $logger->record(
+        $user,
+        (int) $currentPlan->id,
+        (int) $targetPlan->id,
+        PlanSwitchLogger::SOURCE_TELEGRAM,
+        (int) $msg->chat_id,
+        $before,
+        $logger->snapshot($user)
+      );
 
       return true;
     });

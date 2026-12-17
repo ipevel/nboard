@@ -11,6 +11,7 @@ use App\Models\Plan;
 use App\Models\User;
 use App\Services\AuthService;
 use App\Services\NodeSyncService;
+use App\Services\PlanSwitchLogger;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Traits\QueryOperators;
@@ -312,11 +313,28 @@ class UserController extends Controller
             'request' => $request,
         ]);
 
+        $logger = new PlanSwitchLogger();
+        $beforePlanId = $user->plan_id;
+        $beforeSnapshot = $logger->snapshot($user);
+
         try {
             $user->update($params);
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '保存失败']);
+        }
+
+        if (array_key_exists('plan_id', $params) && (int) $beforePlanId !== (int) $user->plan_id) {
+            $adminId = $request->user()?->id;
+            $logger->record(
+                $user,
+                $beforePlanId === null ? null : (int) $beforePlanId,
+                $user->plan_id === null ? null : (int) $user->plan_id,
+                PlanSwitchLogger::SOURCE_ADMIN,
+                $adminId === null ? null : (int) $adminId,
+                $beforeSnapshot,
+                $logger->snapshot($user)
+            );
         }
 
         HookManager::call('admin.user.update.after', [
