@@ -29,7 +29,7 @@ class TelegramNotifyService
                 $text = "⏰ 到期提醒\n\n"
                     . "您的套餐将于 {$expires} 到期（约 {$hours} 小时后）。\n"
                     . "请及时续费，避免影响使用。\n\n"
-                    . "发送 /me 查看账号详情";
+                    . "发送 /traffic 查看账号与流量";
 
                 SendTelegramJob::dispatch((int) $user->telegram_id, $text);
                 Cache::put($key, 1, 86400);
@@ -48,7 +48,7 @@ class TelegramNotifyService
                 $text = "📡 流量提醒\n\n"
                     . "当前周期已用 {$this->gb($used)}GB / {$this->gb($user->transfer_enable)}GB（{$percent}%）。\n"
                     . "剩余 {$this->gb($remaining)}GB。\n\n"
-                    . "发送 /me 查看账号详情";
+                    . "发送 /traffic 查看账号与流量";
 
                 SendTelegramJob::dispatch((int) $user->telegram_id, $text);
                 Cache::put($key, 1, 86400);
@@ -120,7 +120,7 @@ class TelegramNotifyService
             . "当前周期：{$this->gb($cycleUsed)}GB / {$this->gb($user->transfer_enable)}GB（{$percent}%）\n"
             . "剩余流量：{$this->gb($remaining)}GB\n"
             . "到期时间：{$expireText}\n\n"
-            . "发送 /me 查看完整账号信息";
+            . "发送 /traffic 查看账号与流量";
 
         SendTelegramJob::dispatch((int) $user->telegram_id, $text);
         return true;
