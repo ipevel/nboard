@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![PHP](https://img.shields.io/badge/PHP-8.2.37+-green.svg)
+![PHP](https://img.shields.io/badge/PHP-8.4.29+-green.svg)
 ![Database](https://img.shields.io/badge/SQLite%20%2F%20MySQL-blue.svg)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -63,7 +63,7 @@ variants.
 
 ### Deployment
 
-PHP **8.2.37 or later** is required inside the container. The published image
+PHP **8.4.29 or later** is required inside the container. The published image
 already satisfies this.
 
 - [Deploy with Docker Compose](./docs/en/installation/docker-compose.md)
@@ -90,7 +90,7 @@ installation and importing data from another panel are separate procedures.
 
 ## Tech Stack
 
-- Backend: Laravel 12, Octane, PHP 8.2+
+- Backend: Laravel 12, Octane, PHP 8.4+
 - Admin console: React, Shadcn UI, TailwindCSS
 - User portal: Vue 3, TypeScript, NaiveUI
 - Storage: SQLite or MySQL; Redis for cache and queues

@@ -2,7 +2,7 @@
 
 This guide explains how to deploy Nboard using 1Panel.
 
-The Nboard container must run **PHP 8.2.37 or later**, with the latest security patch for its PHP release series. Host PHP is not required.
+The Nboard container must run **PHP 8.4.29 or later**, with the latest security patch for its PHP release series. Host PHP is not required.
 
 ## 1. Environment Preparation
 
