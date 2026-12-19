@@ -1,7 +1,7 @@
 FROM phpswoole/swoole:php8.2-alpine AS runtime
 
-RUN php -r 'if (version_compare(PHP_VERSION, "8.2.35", "<")) { \
-    fwrite(STDERR, "PHP >= 8.2.35 is required for security fixes; found " . PHP_VERSION . "\n"); exit(1); \
+RUN php -r 'if (version_compare(PHP_VERSION, "8.2.37", "<")) { \
+    fwrite(STDERR, "PHP >= 8.2.37 is required for security fixes; found " . PHP_VERSION . "\n"); exit(1); \
 }'
 
 COPY --from=mlocati/php-extension-installer:2.12.3 /usr/bin/install-php-extensions /usr/local/bin/
