@@ -43,11 +43,11 @@ class SendTelegramJob implements ShouldQueue
             $telegramService->sendMessage($this->telegramId, $this->text, 'markdown');
         } catch (\Throwable $e) {
             $message = $e->getMessage();
-            $permanent = str_contains($message, '403')
-                && (str_contains($message, 'bot was blocked by the user')
-                    || str_contains($message, 'chat not found')
-                    || str_contains($message, 'bot was kicked')
-                    || str_contains($message, 'user is deactivated'));
+            $permanent = str_contains($message, 'bot was blocked by the user')
+                || str_contains($message, 'chat not found')
+                || str_contains($message, 'bot was kicked')
+                || str_contains($message, 'user is deactivated')
+                || str_contains($message, "bot can't initiate conversation");
 
             if ($permanent) {
                 Log::warning('Telegram 用户不可达，已跳过通知', [
