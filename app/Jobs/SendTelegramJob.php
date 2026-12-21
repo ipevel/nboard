@@ -7,6 +7,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Queue\SerializesModels;
 
 class SendTelegramJob implements ShouldQueue
@@ -38,6 +39,25 @@ class SendTelegramJob implements ShouldQueue
     public function handle()
     {
         $telegramService = new TelegramService();
-        $telegramService->sendMessage($this->telegramId, $this->text, 'markdown');
+        try {
+            $telegramService->sendMessage($this->telegramId, $this->text, 'markdown');
+        } catch (\Throwable $e) {
+            $message = $e->getMessage();
+            $permanent = str_contains($message, '403')
+                && (str_contains($message, 'bot was blocked by the user')
+                    || str_contains($message, 'chat not found')
+                    || str_contains($message, 'bot was kicked')
+                    || str_contains($message, 'user is deactivated'));
+
+            if ($permanent) {
+                Log::warning('Telegram 用户不可达，已跳过通知', [
+                    'telegram_id' => $this->telegramId,
+                    'error' => $message,
+                ]);
+                return;
+            }
+
+            throw $e;
+        }
     }
 }
