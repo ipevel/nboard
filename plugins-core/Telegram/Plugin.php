@@ -1086,19 +1086,33 @@ class Plugin extends AbstractPlugin
     HookManager::call('user.register.after', $user);
 
     $planName = $user->plan_id ? (Plan::find($user->plan_id)?->name ?? '未知套餐') : '暂无套餐';
-    $subUrl = Helper::getSubscribeUrl($user->token);
     $quick = app(LoginService::class)->generateQuickLoginUrl($user);
 
-    $text = "✅ 注册成功\n\n"
-      . "📧 邮箱：{$user->email}\n"
-      . "📦 套餐：{$planName}\n\n"
-      . "🔗 订阅链接：\n{$subUrl}\n\n";
-    if ($quick) {
-      $text .= "🔐 一键登录面板（60 秒内有效）：\n{$quick}\n\n";
+    $lines = [
+      '✅ 注册成功',
+      '',
+      '📧 邮箱：' . $user->email,
+      '📦 套餐：' . $planName,
+      '',
+    ];
+    if ($user->plan_id) {
+      $lines[] = '🔗 订阅链接：';
+      $lines[] = Helper::getSubscribeUrl($user->token);
+      $lines[] = '';
+    } else {
+      $lines[] = '购买套餐后可获取订阅链接，发送 /buy 查看可购买套餐';
+      $lines[] = '';
     }
-    $text .= '发送 /buy 查看可购买套餐';
+    if ($quick) {
+      $lines[] = '🔐 一键登录面板（60 秒内有效）：';
+      $lines[] = $quick;
+      $lines[] = '';
+    }
+    if ($user->plan_id) {
+      $lines[] = '发送 /buy 查看更多套餐';
+    }
 
-    $this->telegramService->sendMessage($chatId, $text, '');
+    $this->telegramService->sendMessage($chatId, implode("\n", $lines), '');
   }
 
   /**
