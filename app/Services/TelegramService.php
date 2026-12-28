@@ -50,7 +50,7 @@ class TelegramService
         ]);
     }
 
-    public function editMessageText(int $chatId, int $messageId, string $text, ?array $keyboard = null, string $parseMode = ''): object
+    public function editMessageText(int $chatId, int $messageId, string $text, ?array $keyboard = null, string $parseMode = '', bool $disablePreview = false): object
     {
         $text = $parseMode === 'markdown' ? str_replace('_', '\\_', $text) : $text;
 
@@ -62,6 +62,9 @@ class TelegramService
         ];
         if ($keyboard !== null) {
             $params['reply_markup'] = json_encode(['inline_keyboard' => $keyboard], JSON_UNESCAPED_UNICODE);
+        }
+        if ($disablePreview) {
+            $params['link_preview_options'] = json_encode(['is_disabled' => true]);
         }
 
         return $this->request('editMessageText', $params);

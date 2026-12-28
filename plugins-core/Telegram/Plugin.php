@@ -1342,7 +1342,8 @@ class Plugin extends AbstractPlugin
         ]],
         [['text' => '← 返回套餐列表', 'callback_data' => 'buy:list']],
       ],
-      'HTML'
+      'HTML',
+      true
     );
   }
 
