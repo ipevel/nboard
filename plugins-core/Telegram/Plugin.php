@@ -1228,6 +1228,8 @@ class Plugin extends AbstractPlugin
 
   protected function buildBuyDetailText(User $user, Plan $plan): string
   {
+    $esc = fn(string $v): string => htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
     $reset = $this->planResetText($plan);
     $devices = $plan->device_limit > 0 ? $plan->device_limit . ' 台' : '不限';
     $labels = $this->periodLabels();
@@ -1239,20 +1241,21 @@ class Plugin extends AbstractPlugin
       $durationParts[] = $durations[$period] ?? $period;
     }
 
+    $copyBlock = '<pre>' . $esc('邮箱：' . $user->email) . "\n" . $esc('套餐：' . $plan->name) . '</pre>';
+
     $lines = [
       '🧾 购买信息',
       '',
-      '邮箱：' . $user->email,
-      '套餐：' . $plan->name,
+      $copyBlock,
       '',
       '套餐详情',
-      '💾 流量：' . $plan->transfer_enable . 'GB（' . $reset . '）',
-      '📱 设备数：' . $devices,
-      '💰 价格：' . ($priceParts ? implode(' / ', $priceParts) : '待定'),
-      '⏳ 有效期：' . ($durationParts ? implode(' / ', $durationParts) : '—'),
+      '💾 流量：' . $esc($plan->transfer_enable . 'GB（' . $reset . '）'),
+      '📱 设备数：' . $esc($devices),
+      '💰 价格：' . $esc($priceParts ? implode(' / ', $priceParts) : '待定'),
+      '⏳ 有效期：' . $esc($durationParts ? implode(' / ', $durationParts) : '—'),
       '',
-      '请复制以上「邮箱 + 套餐」信息，连同支付宝口令红包，私聊发送给：',
-      '👉 https://t.me/lark_n?direct （@lark_n）',
+      '请复制以上信息，连同支付宝口令红包，私聊发送给：',
+      '👉 <a href="https://t.me/lark_n?direct">点击私聊 @lark_n</a>',
       '',
       '⚠️ 发送时务必带上邮箱和套餐名，否则无法开通。',
     ];
@@ -1334,7 +1337,7 @@ class Plugin extends AbstractPlugin
       (int) $msg->message_id,
       $this->buildBuyDetailText($user, $plan),
       [[['text' => '← 返回套餐列表', 'callback_data' => 'buy:list']]],
-      ''
+      'HTML'
     );
   }
 
