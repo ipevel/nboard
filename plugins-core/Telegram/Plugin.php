@@ -1253,8 +1253,8 @@ class Plugin extends AbstractPlugin
       '💰 价格：' . $esc($priceParts ? implode(' / ', $priceParts) : '待定'),
       '⏳ 有效期：' . $esc($durationParts ? implode(' / ', $durationParts) : '—'),
       '',
-      '请点击下方按钮复制「邮箱 + 套餐」，连同支付宝口令红包，私聊发送给：',
-      '👉 <a href="https://t.me/lark_n?direct">点击私聊 @lark_n</a>',
+      '请点击下方按钮复制「邮箱 + 套餐」，再点「私聊 @lark_n」，',
+      '连同支付宝口令红包发送给对方。',
       '',
       '⚠️ 发送时务必带上邮箱和套餐名，否则无法开通。',
     ];
@@ -1340,6 +1340,7 @@ class Plugin extends AbstractPlugin
           'text' => '📋 复制邮箱 + 套餐',
           'copy_text' => ['text' => "邮箱：{$user->email}\n套餐：{$plan->name}"],
         ]],
+        [['text' => '💬 私聊 @lark_n', 'url' => 'https://t.me/lark_n?direct']],
         [['text' => '← 返回套餐列表', 'callback_data' => 'buy:list']],
       ],
       'HTML',
