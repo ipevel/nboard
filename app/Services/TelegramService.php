@@ -76,6 +76,14 @@ class TelegramService
         ]);
     }
 
+    public function deleteMessage(int $chatId, int $messageId): object
+    {
+        return $this->request('deleteMessage', [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+        ]);
+    }
+
     public function approveChatJoinRequest(int $chatId, int $userId): void
     {
         $this->request('approveChatJoinRequest', [

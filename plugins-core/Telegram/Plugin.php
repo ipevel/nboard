@@ -2,6 +2,7 @@
 
 namespace Plugin\Telegram;
 
+use App\Models\InviteCode;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Models\Ticket;
@@ -12,7 +13,12 @@ use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
 use App\Services\TicketService;
+use App\Services\UserService;
+use App\Services\Auth\LoginService;
+use App\Services\Auth\RegisterService;
 use App\Utils\Helper;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -24,6 +30,8 @@ class Plugin extends AbstractPlugin
   protected array $commandConfigs = [
     '/start' => ['description' => '开始使用', 'handler' => 'handleStartCommand'],
     '/bind' => ['description' => '绑定账号', 'handler' => 'handleBindCommand'],
+    '/register' => ['description' => '注册账号', 'handler' => 'handleRegisterCommand'],
+    '/buy' => ['description' => '购买套餐', 'handler' => 'handleBuyCommand'],
     '/traffic' => ['description' => '账号与流量', 'handler' => 'handleTrafficCommand'],
     '/notify' => ['description' => '通知设置', 'handler' => 'handleNotifyCommand'],
     '/getlatesturl' => ['description' => '获取订阅链接', 'handler' => 'handleGetLatestUrlCommand'],
@@ -197,6 +205,10 @@ class Plugin extends AbstractPlugin
       return $handled;
 
     try {
+      if ($this->handleRegisterFlow($msg)) {
+        return true;
+      }
+
       return match ($msg->message_type) {
         'message' => $this->handleCommandMessage($msg),
         'reply_message' => $this->handleReplyMessage($msg),
@@ -684,7 +696,7 @@ class Plugin extends AbstractPlugin
     $action = $parts[1] ?? '';
     $target = $parts[2] ?? '';
 
-    if ($prefix !== 'nd' && $prefix !== 'sw' && $prefix !== 'nt') {
+    if ($prefix !== 'nd' && $prefix !== 'sw' && $prefix !== 'nt' && $prefix !== 'buy') {
       return false;
     }
 
@@ -706,6 +718,11 @@ class Plugin extends AbstractPlugin
 
     if ($prefix === 'nt') {
       $this->handleNotifyCallback($msg, $user, $action);
+      return true;
+    }
+
+    if ($prefix === 'buy') {
+      $this->handleBuyCallback($msg, $user, $action, $target);
       return true;
     }
 
@@ -884,6 +901,427 @@ class Plugin extends AbstractPlugin
     );
 
     $this->sendMessage($msg, "工单 #{$ticketId} 回复成功");
+  }
+
+  /**
+   * 注册流程状态拦截（/register 多步输入、/cancel）
+   */
+  protected function handleRegisterFlow(object $msg): bool
+  {
+    if (($msg->message_type ?? '') !== 'message' || empty($msg->is_private)) {
+      return false;
+    }
+
+    $stateKey = 'tg_register_state_' . $msg->chat_id;
+    $text = trim((string) ($msg->text ?? ''));
+
+    if (str_starts_with($text, '/')) {
+      if (($msg->command ?? '') === '/cancel') {
+        $had = Cache::pull($stateKey);
+        $this->telegramService->sendMessage($msg->chat_id, $had ? '已取消' : '当前没有进行中的操作', '');
+        return true;
+      }
+      if (($msg->command ?? '') !== '/register') {
+        Cache::forget($stateKey);
+      }
+      return false;
+    }
+
+    $state = Cache::get($stateKey);
+    if (!is_array($state)) {
+      return false;
+    }
+
+    $this->handleRegisterInput($msg, $state, $stateKey);
+    return true;
+  }
+
+  public function handleRegisterCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $chatId = (int) $msg->chat_id;
+    if (User::where('telegram_id', $chatId)->exists()) {
+      $this->telegramService->sendMessage($chatId, '当前 Telegram 已绑定账号。如需注册新账号，请先发送 /unbind 解绑', '');
+      return;
+    }
+    if ((int) admin_setting('stop_register', 0)) {
+      $this->telegramService->sendMessage($chatId, '注册已关闭', '');
+      return;
+    }
+
+    Cache::put('tg_register_state_' . $chatId, ['step' => 'email'], 600);
+    $this->telegramService->sendMessage(
+      $chatId,
+      "📝 注册账号\n\n请发送要注册的邮箱\n（发送 /cancel 可取消）",
+      ''
+    );
+  }
+
+  protected function handleRegisterInput(object $msg, array $state, string $stateKey): void
+  {
+    $text = trim((string) ($msg->text ?? ''));
+    $step = $state['step'] ?? 'email';
+    $chatId = (int) $msg->chat_id;
+
+    if ((int) admin_setting('stop_register', 0)) {
+      Cache::forget($stateKey);
+      $this->telegramService->sendMessage($chatId, '注册已关闭', '');
+      return;
+    }
+
+    if ($step === 'email') {
+      if (mb_strlen($text) > 64 || !filter_var($text, FILTER_VALIDATE_EMAIL)) {
+        $this->telegramService->sendMessage($chatId, '邮箱格式不正确，请重新发送邮箱', '');
+        return;
+      }
+
+      $email = User::normalizeEmail($text);
+      if (User::byEmail($email)->exists()) {
+        $this->telegramService->sendMessage($chatId, '该邮箱已经注册过，请换一个邮箱，或发送 /cancel 取消', '');
+        return;
+      }
+
+      $state['email'] = $email;
+      if ((int) admin_setting('invite_force', 0)) {
+        $state['step'] = 'invite';
+        Cache::put($stateKey, $state, 600);
+        $this->telegramService->sendMessage($chatId, "请发送邀请码\n（发送 /cancel 可取消）", '');
+        return;
+      }
+
+      $state['step'] = 'password';
+      Cache::put($stateKey, $state, 600);
+      $this->telegramService->sendMessage(
+        $chatId,
+        "请发送密码（至少 8 位）\n为保护账号安全，发送后我会立即删除这条消息",
+        ''
+      );
+      return;
+    }
+
+    if ($step === 'invite') {
+      $code = trim($text);
+      $valid = InviteCode::where('code', $code)->where('status', InviteCode::STATUS_UNUSED)->exists();
+      if (!$valid) {
+        $this->telegramService->sendMessage($chatId, '邀请码无效，请重新发送，或发送 /cancel 取消', '');
+        return;
+      }
+      $state['invite_code'] = $code;
+      $state['step'] = 'password';
+      Cache::put($stateKey, $state, 600);
+      $this->telegramService->sendMessage(
+        $chatId,
+        "请发送密码（至少 8 位）\n为保护账号安全，发送后我会立即删除这条消息",
+        ''
+      );
+      return;
+    }
+
+    // 密码步骤
+    if (strlen($text) < 8) {
+      $this->telegramService->sendMessage($chatId, '密码至少需要 8 位，请重新发送', '');
+      return;
+    }
+
+    try {
+      $this->telegramService->deleteMessage($chatId, (int) $msg->message_id);
+    } catch (\Throwable $e) {
+      Log::warning('删除密码消息失败', ['chat_id' => $chatId, 'error' => $e->getMessage()]);
+    }
+
+    Cache::forget($stateKey);
+    $this->registerTelegramUser($msg, $state, $text);
+  }
+
+  protected function registerTelegramUser(object $msg, array $state, string $password): void
+  {
+    $chatId = (int) $msg->chat_id;
+    if (User::where('telegram_id', $chatId)->exists()) {
+      $this->telegramService->sendMessage($chatId, '当前 Telegram 已绑定账号，请先 /unbind 后再注册', '');
+      return;
+    }
+    if ((int) admin_setting('stop_register', 0)) {
+      $this->telegramService->sendMessage($chatId, '注册已关闭', '');
+      return;
+    }
+
+    $email = (string) ($state['email'] ?? '');
+    if ($email === '' || User::byEmail($email)->exists()) {
+      $this->telegramService->sendMessage($chatId, '该邮箱已经注册过，请重新发送 /register', '');
+      return;
+    }
+
+    $inviteUserId = null;
+    if (!empty($state['invite_code'])) {
+      try {
+        $inviteUserId = app(RegisterService::class)->handleInviteCode($state['invite_code']);
+      } catch (\Throwable $e) {
+        $this->telegramService->sendMessage($chatId, '邀请码无效，请重新发送 /register', '');
+        return;
+      }
+    }
+
+    $userService = app(UserService::class);
+    $user = $userService->createUser([
+      'email' => $email,
+      'password' => $password,
+      'invite_user_id' => $inviteUserId,
+      'telegram_id' => $chatId,
+    ]);
+    $user->telegram_daily_report = true;
+
+    try {
+      if (!$user->save()) {
+        $this->telegramService->sendMessage($chatId, '注册失败，请稍后重试', '');
+        return;
+      }
+    } catch (UniqueConstraintViolationException $e) {
+      $this->telegramService->sendMessage($chatId, '该邮箱已经注册过，请重新发送 /register', '');
+      return;
+    }
+
+    HookManager::call('user.register.after', $user);
+
+    $planName = $user->plan_id ? (Plan::find($user->plan_id)?->name ?? '未知套餐') : '暂无套餐';
+    $subUrl = Helper::getSubscribeUrl($user->token);
+    $quick = app(LoginService::class)->generateQuickLoginUrl($user);
+
+    $text = "✅ 注册成功\n\n"
+      . "📧 邮箱：{$user->email}\n"
+      . "📦 套餐：{$planName}\n\n"
+      . "🔗 订阅链接：\n{$subUrl}\n\n";
+    if ($quick) {
+      $text .= "🔐 一键登录面板（60 秒内有效）：\n{$quick}\n\n";
+    }
+    $text .= '发送 /buy 查看可购买套餐';
+
+    $this->telegramService->sendMessage($chatId, $text, '');
+  }
+
+  /**
+   * 套餐周期显示
+   */
+  protected function periodLabels(): array
+  {
+    return [
+      'monthly' => '月付',
+      'quarterly' => '季付',
+      'half_yearly' => '半年付',
+      'yearly' => '年付',
+      'two_yearly' => '两年付',
+      'three_yearly' => '三年付',
+      'onetime' => '一次性',
+    ];
+  }
+
+  protected function periodShort(): array
+  {
+    return [
+      'monthly' => '月',
+      'quarterly' => '季',
+      'half_yearly' => '半年',
+      'yearly' => '年',
+      'two_yearly' => '2年',
+      'three_yearly' => '3年',
+      'onetime' => '一次性',
+    ];
+  }
+
+  protected function periodDurations(): array
+  {
+    return [
+      'monthly' => '1 个月',
+      'quarterly' => '3 个月',
+      'half_yearly' => '6 个月',
+      'yearly' => '1 年',
+      'two_yearly' => '2 年',
+      'three_yearly' => '3 年',
+      'onetime' => '一次性',
+    ];
+  }
+
+  protected function getPlanPriceEntries(Plan $plan): array
+  {
+    $prices = is_array($plan->prices) ? $plan->prices : [];
+    $out = [];
+    foreach ($prices as $period => $value) {
+      if ($period === Plan::PRICE_TYPE_RESET_TRAFFIC) {
+        continue;
+      }
+      if ($value === null || $value === '' || !is_numeric($value)) {
+        continue;
+      }
+      $out[$period] = $value;
+    }
+    return $out;
+  }
+
+  protected function formatPlanPrice($value): string
+  {
+    return rtrim(rtrim(number_format((float) $value, 2, '.', ''), '0'), '.');
+  }
+
+  protected function planCompactPrice(Plan $plan): string
+  {
+    $entries = $this->getPlanPriceEntries($plan);
+    if (!$entries) {
+      return '价格待定';
+    }
+    $short = $this->periodShort();
+    $parts = [];
+    foreach ($entries as $period => $value) {
+      $parts[] = '¥' . $this->formatPlanPrice($value) . '/' . ($short[$period] ?? $period);
+    }
+    return implode(' ', $parts);
+  }
+
+  protected function planResetText(Plan $plan): string
+  {
+    return match ($plan->reset_traffic_method) {
+      Plan::RESET_TRAFFIC_NEVER => '不重置',
+      Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => '每月 1 日重置',
+      Plan::RESET_TRAFFIC_MONTHLY => '按月重置',
+      Plan::RESET_TRAFFIC_FIRST_DAY_YEAR => '每年 1 月 1 日重置',
+      Plan::RESET_TRAFFIC_YEARLY => '按年重置',
+      default => '按系统规则重置',
+    };
+  }
+
+  protected function getBuyPlans()
+  {
+    return Plan::query()
+      ->where('sell', 1)
+      ->where('show', 1)
+      ->orderBy('sort')
+      ->orderBy('id')
+      ->get();
+  }
+
+  protected function buildBuyListKeyboard($plans): array
+  {
+    $rows = [];
+    foreach ($plans as $plan) {
+      $rows[] = [[
+        'text' => $plan->name . ' · ' . $plan->transfer_enable . 'GB · ' . $this->planCompactPrice($plan),
+        'callback_data' => 'buy:p:' . $plan->id,
+      ]];
+    }
+    return $rows;
+  }
+
+  protected function buildBuyDetailText(User $user, Plan $plan): string
+  {
+    $reset = $this->planResetText($plan);
+    $devices = $plan->device_limit > 0 ? $plan->device_limit . ' 台' : '不限';
+    $labels = $this->periodLabels();
+    $durations = $this->periodDurations();
+    $priceParts = [];
+    $durationParts = [];
+    foreach ($this->getPlanPriceEntries($plan) as $period => $value) {
+      $priceParts[] = ($labels[$period] ?? $period) . ' ¥' . $this->formatPlanPrice($value);
+      $durationParts[] = $durations[$period] ?? $period;
+    }
+
+    $lines = [
+      '🧾 购买信息',
+      '',
+      '邮箱：' . $user->email,
+      '套餐：' . $plan->name,
+      '',
+      '套餐详情',
+      '💾 流量：' . $plan->transfer_enable . 'GB（' . $reset . '）',
+      '📱 设备数：' . $devices,
+      '💰 价格：' . ($priceParts ? implode(' / ', $priceParts) : '待定'),
+      '⏳ 有效期：' . ($durationParts ? implode(' / ', $durationParts) : '—'),
+      '',
+      '请复制以上「邮箱 + 套餐」信息，连同支付宝口令红包，私聊发送给：',
+      '👉 https://t.me/lark_n?direct （@lark_n）',
+      '',
+      '⚠️ 发送时务必带上邮箱和套餐名，否则无法开通。',
+    ];
+
+    return implode("\n", $lines);
+  }
+
+  public function handleBuyCommand(object $msg): void
+  {
+    if (!$this->checkPrivateChat($msg)) {
+      return;
+    }
+
+    $user = User::where('telegram_id', $msg->chat_id)->first();
+    if (!$user) {
+      $this->telegramService->sendMessage($msg->chat_id, '请先发送 /register 注册账号，或使用 /bind 绑定已有账号', '');
+      return;
+    }
+
+    $plans = $this->getBuyPlans();
+    if ($plans->isEmpty()) {
+      $this->telegramService->sendMessage($msg->chat_id, '暂无可售套餐', '');
+      return;
+    }
+
+    $this->telegramService->sendMessageWithKeyboard(
+      $msg->chat_id,
+      "💼 可购买套餐\n\n请选择你要购买的套餐：",
+      $this->buildBuyListKeyboard($plans),
+      ''
+    );
+  }
+
+  protected function handleBuyCallback(object $msg, User $user, string $action, string $target): void
+  {
+    if ($action === 'list') {
+      $plans = $this->getBuyPlans();
+      if ($plans->isEmpty()) {
+        $this->telegramService->answerCallbackQuery($msg->callback_id, '暂无可售套餐', true);
+        return;
+      }
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '');
+      $this->telegramService->editMessageText(
+        $msg->chat_id,
+        (int) $msg->message_id,
+        "💼 可购买套餐\n\n请选择你要购买的套餐：",
+        $this->buildBuyListKeyboard($plans),
+        ''
+      );
+      return;
+    }
+
+    if ($action !== 'p') {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '未知操作', true);
+      return;
+    }
+
+    $plan = $this->getBuyPlans()->firstWhere('id', (int) $target);
+    if (!$plan) {
+      $this->telegramService->answerCallbackQuery($msg->callback_id, '套餐不存在或已下架', true);
+      return;
+    }
+
+    try {
+      DB::table('v2_plan_inquiries')->insert([
+        'user_id' => $user->id,
+        'plan_id' => $plan->id,
+        'plan_name' => $plan->name,
+        'email' => $user->email,
+        'created_at' => time(),
+      ]);
+    } catch (\Throwable $e) {
+      Log::warning('记录购买意向失败', ['error' => $e->getMessage()]);
+    }
+
+    $this->telegramService->answerCallbackQuery($msg->callback_id, '');
+    $this->telegramService->editMessageText(
+      $msg->chat_id,
+      (int) $msg->message_id,
+      $this->buildBuyDetailText($user, $plan),
+      [[['text' => '← 返回套餐列表', 'callback_data' => 'buy:list']]],
+      ''
+    );
   }
 
   /**
